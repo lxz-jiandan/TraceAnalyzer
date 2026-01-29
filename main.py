@@ -33,6 +33,7 @@ class ParseThread(QThread):
     """文件解析线程"""
     finished = Signal(object, object)  # parser, initial_sp
     error = Signal(str)
+    file_loaded = Signal()  # 文件行加载完成
     
     def __init__(self, file_path: str):
         super().__init__()
@@ -42,6 +43,9 @@ class ParseThread(QThread):
         try:
             parser = LazyLogParser(self.file_path)
             count, initial_sp = parser.build_index()
+            # 在后台线程加载文件行，避免阻塞UI
+            parser.load_file_lines()
+            self.file_loaded.emit()
             self.finished.emit(parser, initial_sp)
         except Exception as e:
             self.error.emit(str(e))
@@ -186,6 +190,7 @@ class MainWindow(QMainWindow):
         self.parse_thread = ParseThread(file_path)
         self.parse_thread.finished.connect(self.on_parse_finished)
         self.parse_thread.error.connect(self.on_parse_error)
+        self.parse_thread.file_loaded.connect(self.on_file_lines_loaded)
         self.parse_thread.start()
     
     def _cleanup(self):
@@ -210,7 +215,7 @@ class MainWindow(QMainWindow):
             self.instruction_view.clear()
     
     def on_parse_finished(self, parser: LazyLogParser, initial_sp: Optional[str]):
-        """解析完成"""
+        """解析完成（文件行已在后台线程加载完成）"""
         self.parser = parser
         self.instruction_count = parser.get_instruction_count()
         self.initial_sp = initial_sp
@@ -227,16 +232,13 @@ class MainWindow(QMainWindow):
         # 设置指令视图
         self.instruction_view.set_parser(parser, self.instruction_count)
         
-        # 延迟加载
-        self.status_label.setText('正在加载文件内容...')
-        QTimer.singleShot(100, self.delayed_update_table)
-        
         # 更新统计信息
         self.stats_label.setText(f'共 {self.instruction_count:,} 条指令')
         
-        # 隐藏进度条
-        self.progress_bar.setVisible(False)
-        self.setEnabled(True)
+        # 注意：文件行加载在 ParseThread 后台线程进行
+        # 加载完成后会触发 on_file_lines_loaded -> delayed_update_table
+        # 这里不需要立即初始化表格，等待文件行加载完成
+        # 进度条和窗口启用会在 delayed_update_table 中处理
     
     def on_parse_error(self, error_msg: str):
         """解析错误"""
@@ -245,15 +247,23 @@ class MainWindow(QMainWindow):
         self.progress_bar.setVisible(False)
         self.status_label.setText('加载失败')
     
+    def on_file_lines_loaded(self):
+        """文件行加载完成（在后台线程完成）"""
+        # 文件行已在后台线程加载完成，现在可以初始化表格
+        QTimer.singleShot(10, self.delayed_update_table)
+    
     def delayed_update_table(self):
-        """延迟更新表格"""
-        # 加载文件内容
-        self.parser.load_file_lines()
+        """延迟更新表格（文件行已在后台线程加载完成）"""
+        # 文件行已在 ParseThread 中加载，这里不再需要调用 load_file_lines()
         
         # 初始化表格
         self.instruction_view.initialize_table(500)
         
         self.status_label.setText('就绪')
+        
+        # 隐藏进度条并启用窗口（文件行已加载完成）
+        self.progress_bar.setVisible(False)
+        self.setEnabled(True)
         
         # 启动后台检查点构建
         self.cache_worker.start_building_checkpoints()

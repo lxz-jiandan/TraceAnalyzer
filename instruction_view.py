@@ -12,10 +12,10 @@ from typing import Optional, Callable, List, Dict, TYPE_CHECKING
 
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QTableWidget, QTableWidgetItem,
-    QScrollBar, QLabel, QFrame, QHeaderView, QAbstractItemView
+    QScrollBar, QLabel, QFrame, QHeaderView, QAbstractItemView, QApplication
 )
 from PySide6.QtCore import Qt, QTimer, QObject, Signal, QThread
-from PySide6.QtGui import QColor, QFont, QWheelEvent
+from PySide6.QtGui import QColor, QFont, QWheelEvent, QKeySequence, QShortcut
 
 if TYPE_CHECKING:
     from lazy_parser import LazyLogParser
@@ -157,6 +157,11 @@ class VirtualScrollTable(QWidget):
         # 表格事件
         self.table.itemSelectionChanged.connect(self._on_table_selection_changed)
         self.table.cellClicked.connect(self._on_cell_clicked)
+        
+        # Ctrl+C 复制整行：在表格获得焦点时拦截，复制选中行的整行数据
+        copy_row_shortcut = QShortcut(QKeySequence.StandardKey.Copy, self.table)
+        copy_row_shortcut.setContext(Qt.WidgetWithChildrenShortcut)
+        copy_row_shortcut.activated.connect(self._copy_selected_row_to_clipboard)
         
         layout.addWidget(self.table)
         
@@ -438,6 +443,44 @@ class VirtualScrollTable(QWidget):
     def get_selected_logical_row(self) -> int:
         """获取选中的逻辑行号"""
         return self.selected_logical_row
+    
+    # 复制整行时的列宽（对齐用，全部用空格保证注释列对齐）
+    _COPY_COL_WIDTHS = (6, 14, 10, 8, 40)  # #, 地址, 偏移, 助记符宽, 指令+操作数总宽
+
+    def _copy_selected_row_to_clipboard(self):
+        """Ctrl+C 时复制选中行的整行数据到剪贴板（固定列宽对齐，注释列对齐）"""
+        logical_row = self.selected_logical_row
+        if logical_row < 0 or logical_row >= self.total_rows:
+            return
+        data = None
+        if self.data_cache:
+            data = self.data_cache.get_row_data(logical_row)
+        if not data and self.parser:
+            instr_info = self.parser.get_instruction_info(logical_row)
+            if instr_info:
+                data = {
+                    'num': str(logical_row + 1),
+                    'address': instr_info.address,
+                    'offset': instr_info.offset,
+                    'mnemonic': instr_info.mnemonic,
+                    'operands': instr_info.operands,
+                    'comment': instr_info.comment
+                }
+        if not data:
+            return
+        w_num, w_addr, w_offset, w_mnemonic, w_instr = self._COPY_COL_WIDTHS
+        num_str = (data.get('num') or '').strip()[:w_num].ljust(w_num)
+        addr_str = (data.get('address') or '').strip()[:w_addr].ljust(w_addr)
+        offset_str = (data.get('offset') or '').strip()[:w_offset].ljust(w_offset)
+        mnemonic = (data.get('mnemonic') or '').strip()[:w_mnemonic].ljust(w_mnemonic)
+        operands = (data.get('operands') or '').strip()
+        # 指令列只用空格、不用 Tab，保证「 ;注释」起始列对齐
+        instr_part = (mnemonic + ' ' + operands).strip()[:w_instr].ljust(w_instr)
+        comment = (data.get('comment') or '').strip()
+        line = f"{num_str} {addr_str} {offset_str} {instr_part} ;{comment}"
+        clipboard = QApplication.clipboard()
+        if clipboard:
+            clipboard.setText(line)
     
     def clear(self):
         """清空"""
